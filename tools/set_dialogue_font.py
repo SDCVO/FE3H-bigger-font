@@ -18,12 +18,19 @@ unchanged for the original size and everything smaller, and for bigger sizes the
 three lines inside the box up to about +45 %.
 
 The dialogue does not wrap by itself, so long lines also get wider and from about +15 % on the longest of them reach
-the frame of the portrait at the right of the box; tools/line_reach.py counts them per size."""
+the frame of the portrait at the right of the box; tools/line_reach.py counts them per size.
+
+With the UI scale mod of tools/set_ui_scale.py installed (its part for program-sized text scales the dialogue too), a
+percentage gives the size that keeps that percentage: 52 without the scale, 44 with x1.1875, both +30 %."""
 import argparse
 import os
 import shutil
+import struct
 import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the script's folder out of the path
+import set_ui_scale  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -52,6 +59,39 @@ PITCH_FIX = [
     (0x5EE408, 0x1E35D001, 0x1E212800), (0x5EE40C, 0x1E212861, 0x1E35D001), (0x5EE410, 0x2D0106C0, 0x1E212861),
     (0x5EE414, 0x1E251001, 0x2D0106C0), (0x5EE418, 0xBD0002C2, 0x2D000AC2), (0x5EE41C, 0xBD0006C2, 0xBD429661),
 ]
+PITCH_WORD = 0x5EE3D0  # one of the two places the fix loads its constant (`movz w10, #high half, lsl #16` of the line pitch)
+# (address, destination register, what it does) of the two instructions that load the label font size: `movz w<reg>, #size`
+SIZE_WORDS = ((0x478A30, 8, "event-scene text window constructor main+0x4789d0: label font size %d -> %d"),
+              (0x47AB98, 26, "composite text window constructor main+0x47aaf0: label font size %d -> %d (both of its text labels)"))
+
+
+def size_word(reg, size):
+    """the instruction word that loads a font size into w<reg>: movz w<reg>, #size"""
+    return 0x52800000 | (size << 5) | reg
+
+
+def pitch_word(base):
+    """the instruction word that loads `base` into w10: the instruction holds the high half of the float, so the value is
+    the nearest float with a zero low half (54.0 itself is one)"""
+    b = struct.unpack("<I", struct.pack("<f", base))[0]
+    return 0x52A0000A | (((b + 0x8000) & 0xFFFF0000) >> 16) << 5
+
+
+def pitch_fix(base=PITCH):
+    """PITCH_FIX with the line pitch it keeps set to `base` px (the constant is loaded on two paths)"""
+    return [(a_, o, pitch_word(base) if n == pitch_word(PITCH) else n) for a_, o, n in PITCH_FIX]
+
+
+def dialogue_words(size, ui_scale=1.0, pitch=True):
+    """[(address, original word, new word, what it does)] of the dialogue mod for a label font size, under the factor of
+    the UI scale mod's part for program-sized text (1.0 without it): the two size instructions and, when the dialogue is drawn
+    bigger than the original, the line pitch fix (aiming at 54 / factor px before the factor)."""
+    words = [(a_, size_word(r, ORIGINAL), size_word(r, size), what % (ORIGINAL, size)) for a_, r, what in SIZE_WORDS]
+    if size * ui_scale > ORIGINAL and pitch:
+        fix = pitch_fix(PITCH / ui_scale)
+        words += [(a_, o, n, "line pitch fix in the label-drawing routine main+0x5ee2e0, part %d of %d (extra line spacing min(12, %g - cell))"
+                  % (k + 1, len(fix), PITCH / ui_scale)) for k, (a_, o, n) in enumerate(fix) if o != n]
+    return words
 
 
 def main():
@@ -59,6 +99,7 @@ def main():
     ap.add_argument("percent", nargs="?", type=float, help="bigger than the original, in percent; 0 restores the original")
     ap.add_argument("--size", type=int, help="integer font size instead of a percentage")
     ap.add_argument("--eden-dir", default=os.path.join(os.environ.get("APPDATA", ""), "eden", "load"), help="the emulator's mod folder")
+    ap.add_argument("--ui-scale", type=float, help="the factor the installed scale draws the dialogue with, instead of looking it up in the mod folder (1 = none; what a release build uses)")
     ap.add_argument("--build-only", action="store_true", help="only write dist/<name>, do not touch the emulator's folders")
     ap.add_argument("--quiet", action="store_true", help="do not list every edited instruction")
     ap.add_argument("--show", help="passed to make_patch.py: print the patched disassembly of main+LO..main+HI")
@@ -66,41 +107,46 @@ def main():
     a = ap.parse_args()
     if a.size is None and a.percent is None:
         ap.error("give a percentage or --size")
-    size = a.size if a.size is not None else int(round(ORIGINAL * (1.0 + a.percent / 100.0)))
+    ui_scale = a.ui_scale if a.ui_scale is not None else set_ui_scale.installed_factor(a.eden_dir)  # the installed UI scale mod scales the dialogue too
+    if not 1.0 <= ui_scale < 4.0:
+        raise SystemExit("--ui-scale must be a factor of at least 1 (1.125 = +12.5 %, 1.1875 = +18.75 %)")
+    size = a.size if a.size is not None else int(round(ORIGINAL * (1.0 + a.percent / 100.0) / ui_scale))
     if not ORIGINAL <= size <= 58:
         raise SystemExit("size %d is outside %d..58 (58 is about +45 %, the most that keeps three lines in the box)" % (size, ORIGINAL))
+    cell = size * LATIN_FACTOR * ui_scale  # px: what is drawn
     load_dir = os.path.join(a.eden_dir, TITLE_ID)
-    # what is installed now
+    combined = [d for d in (os.listdir(load_dir) if os.path.isdir(load_dir) else []) if d.startswith(set_ui_scale.MERGED_PREFIX)]
+    if combined and not a.build_only:
+        raise SystemExit("The combined mod %s is installed, and it holds the dialogue together with the UI scale. Change or remove it with "
+                         "set-bigger-text.cmd (0 removes it)." % ", ".join(combined))
+    # what is installed now: other dialogue mods
     installed = [d for d in (os.listdir(load_dir) if os.path.isdir(load_dir) else []) if d.startswith(PREFIX)]
-    if size == ORIGINAL:
+    if size * ui_scale <= ORIGINAL:
         if not a.build_only:
             for d in installed:
                 shutil.rmtree(os.path.join(load_dir, d))
         print(("Would remove " if a.build_only else "Removed ") + (", ".join(installed) or "nothing")
               + " (the game draws the dialogue at its original size again).")
         return
-    pct = (size * LATIN_FACTOR / (ORIGINAL * LATIN_FACTOR) - 1.0) * 100.0
+    pct = (cell / (ORIGINAL * LATIN_FACTOR) - 1.0) * 100.0
+    bigger = size * ui_scale > ORIGINAL  # drawn bigger than the original: the pitch fix belongs in
     name = "%s-size%d" % (PREFIX, size)
     out = os.path.join(ROOT, "dist", name)
-    edits = [
-        "main+0x478a30:%08x:event-scene text window constructor main+0x4789d0: label font size %d -> %d" % (0x52800000 | (size << 5) | 8, ORIGINAL, size),
-        "main+0x47ab98:%08x:composite text window constructor main+0x47aaf0: label font size %d -> %d (both of its text labels)" % (0x52800000 | (size << 5) | 26, ORIGINAL, size),
-    ]
-    if size > ORIGINAL and not a.no_pitch_fix:
-        edits += ["main+0x%x:%08x:%08x:line pitch fix in the label-drawing routine main+0x5ee2e0, part %d of %d (extra line spacing min(12, 54 - cell))"
-                  % (a_, n, o, k + 1, len(PITCH_FIX)) for k, (a_, o, n) in enumerate(PITCH_FIX) if o != n]
+    edits = ["main+0x%x:%08x:%08x:%s" % (addr, new, old, what) for addr, old, new, what in dialogue_words(size, ui_scale, pitch=not a.no_pitch_fix)]
     cmd = [sys.executable, "-I", os.path.join(HERE, "make_patch.py"), "--main", os.path.join(ROOT, "extract", "exefs_update", "main"),
            "--out", out, "--title", "Dialogue text %+.1f percent (size %d)" % (pct, size), "--force"] + edits
     if a.show:
         cmd += ["--show", a.show]
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL if a.quiet else None)
     if a.no_pitch_fix:
-        pitch = size * LATIN_FACTOR + 12
+        pitch = cell + 12
         note = "line spacing left as the game has it (pitch %.1f px): three lines stay in the box only up to about +15 %%." % pitch
     else:
         note = "line pitch %.0f px (as at the original size), so three lines stay in the box." % PITCH
-    print("Font size %d = %+.1f %%: cells of %.1f px instead of %.1f px; %s" % (size, pct, size * LATIN_FACTOR, ORIGINAL * LATIN_FACTOR, note))
-    if size > ORIGINAL:
+    print("Font size %d = %+.1f %%: cells of %.1f px instead of %.1f px; %s" % (size, pct, cell, ORIGINAL * LATIN_FACTOR, note))
+    if ui_scale != 1.0:
+        print("(Size %d is drawn x%g by the installed UI scale mod.)" % (size, ui_scale))
+    if bigger:
         print("The dialogue does not wrap by itself, so long lines reach further right at this size (tools/line_reach.py counts them).")
     if a.build_only:
         return
