@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# a copy of the game and everything read out of it: never commit
+*.nsp
+*.xci
+*.nca
+*.keys
+sample/
+extract/
+dist/
+
+# built zips: they are uploaded to the release page (GitHub Releases), not kept in git
+releases/
+
+# editors and systems
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
