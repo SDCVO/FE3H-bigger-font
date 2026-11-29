@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.0.2 — 2026-11-29
+
+The mod of 1.0.1 with two additions, the dialogue's text started further left and black text, in one mod of 49 instructions. The mod's folder is named after the version, `FE3H-bigger-text-v1.0.2`: emulators such as Eden show a mod under the name of its folder.
+
+- **The dialogue's text starts 60 px further left.** At 1080p the first letter sits at x = 327 instead of 387, in the room the game leaves between the box's left ornament and the text (about 135 px). Long lines reach the portrait's frame later: at this dialogue size 20 % of the English lines reached the frame before and 11 % do now, and 4 % go more than 40 px into it instead of 13 % (computed from the widths of the lines). It is the line spacing fix of the dialogue, laid out anew in 29 instructions instead of 27. Only the dialogue moves: its labels are the only ones with a font size above 40, and Japanese, Chinese and Korean text is not touched. `--shift PX` sets the number of pixels (up to 255; about 90 is the most the box offers at 1080p); `--shift 0` leaves the text where the game starts it.
+- **Black text.** The dialogue, the Yes / No window of event scenes, the notice pop-up (such as the notice on the title screen), the dialogue choices that are not highlighted and the tutorial panel of battles are solid black instead of the game's dark brown and grey. The highlighted dialogue choice keeps its yellow-to-orange gradient, and the selected Yes / No option keeps the tint of its glow. 13 instructions, each the place where one of these texts gets its colour index. `--no-colour` leaves the colours as they are; `--colour-dialogue`, `--colour-yesno`, `--colour-popup`, `--colour-choices`, `--colour-highlight` and `--colour-tutorial` take a palette index for one text (`tools/text_palette.py` lists the entries).
+- **`set-bigger-text.cmd` builds everything as one mod**, and its defaults are now the three sizes of 1.0.1, the shift of 60 px and the black text; `--name FE3H-bigger-text-v1.0.2` gives the folder the name of the release. Installing it replaces every earlier mod of this project in Eden. `set-bigger-text.cmd --shift 0 --no-colour` builds 1.0.1 again, byte for byte. `set-text-colour.cmd` builds the colours alone, as a mod of their own.
+- The launchers also find the Python environment of the project folder from a git worktree of the repository.
+- New tests: `tools/test_dialogue_shift.py` and `tools/test_text_colour.py` emulate the changed code against the original program, also in a built patch file (`--ips`). `test_pitch_fix.py --ips` accepts the shifted layout of the line spacing fix.
+- `make_release.py` builds every released version again as published (`--version 1.0.0 --dialogue-only`, `--version 1.0.1`, `--version 1.0.2`), each with the `README.txt` that fits it; `check_release.py` checks a folder of zips against what its version holds and runs all four tests on its patch.
+- Fixed: `set_dialogue_font.py` crashed instead of printing its message when asked for size 0 while a scale mod was installed.
+
+Known limitations added by this version (those of the earlier versions stay):
+
+- The shift is one number for both screen modes. In handheld mode (720p) the same 60 px are half again as much of the screen as at 1080p, and the room between the box's ornament and the text there is not measured. `--shift` takes a smaller number.
+- Some colours stay: the tint that the glow leaves on the selected Yes / No option, the yellow-to-orange gradient of the highlighted dialogue choice, and the "B Close" hint in the corner of the tutorial panel (the button hint the game shows everywhere).
+
+Seen in game, all of it in Eden on a Windows PC, in English, docked: the shift, as an addition to 1.0.1; black text for the dialogue, the Yes / No window and the dialogue choices. Not seen yet: the notice pop-up, the tutorial panel, and the one mod with everything in it (its patch holds exactly the edits of those two builds). None of this on Peanuts Native or Atmosphère yet, and none in handheld mode.
+
 ## 1.0.1 — 2026-11-26
 
 The dialogue of 1.0.0, now together with bigger text for the rest of the interface, in one mod of 34 instructions.

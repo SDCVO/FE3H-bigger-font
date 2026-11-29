@@ -1,7 +1,9 @@
 """Check a release built by make_release.py: a folder of zips, one per platform (and, for the dialogue font mod alone, per size).
 
+    py -I check_release.py releases/v1.0.2 [--main extract/exefs_update/main] [--dialogue 30 --menus 18.75 --labels 12.5]
     py -I check_release.py releases/v1.0.1 [--main extract/exefs_update/main] [--dialogue 30 --menus 18.75 --labels 12.5]
     py -I check_release.py releases/v1.0.0 --dialogue-only
+    options of a release for all text: --shift PX, --no-colour, --name NAME (they override the version's entry, as in make_release.py)
 
 Two kinds of zip:
   FE3H-bigger-text-v<version>-<platform>.zip                     one mod for all text (version 1.0.1 on)
@@ -9,11 +11,12 @@ Two kinds of zip:
 
 For every zip it checks that it holds exactly the files of its platform, that its patch holds exactly the words the tools
 build for its settings (the dialogue font mod alone: the 27 words of the line pitch fix and two instructions that load the
-size of its name), that its cheat file says the same as its patch, and that its README names the version and the platform.
-Then the code is emulated with the program as each patch leaves it: for the mod for all text both emulation tests run on
-the patch file itself (tools/test_pitch_fix.py and tools/test_ui_scale.py with --ips, so their own checks of the file apply
-too); for the dialogue font mod alone the label-draw code is run as tools/test_pitch_fix.py does. Stops at the first
-problem."""
+size of its name; a release for all text: what make_release.RELEASES says the version holds), that its cheat file says the
+same as its patch, and that its README names the version and the platform. Then the code is emulated with the program as
+each patch leaves it: for a release for all text the four file tests run on the patch file itself (tools/test_pitch_fix.py,
+tools/test_ui_scale.py, tools/test_dialogue_shift.py and tools/test_text_colour.py with --ips, so their own checks of the
+file apply too); for the dialogue font mod alone the label-draw code is run as tools/test_pitch_fix.py does. Stops at the
+first problem."""
 import argparse
 import os
 import re
@@ -108,6 +111,9 @@ def main():
     ap.add_argument("--dialogue", type=float, default=make_release.DEFAULTS[0], help="the settings the zips for all text were built with")
     ap.add_argument("--menus", type=float, default=make_release.DEFAULTS[1])
     ap.add_argument("--labels", type=float, default=make_release.DEFAULTS[2])
+    ap.add_argument("--shift", type=float, help="the zips for all text were built with the dialogue's text this many px further left (default: what make_release.RELEASES says for the version)")
+    ap.add_argument("--no-colour", action="store_true", help="the zips for all text were built without the text colours (default: what make_release.RELEASES says for the version)")
+    ap.add_argument("--name", help="the mod's folder inside the zips for all text, if the release was built with another name than make_release gives it")
     ap.add_argument("--main", default=os.path.join(ROOT, "extract", "exefs_update", "main"), help="the game program of update 1.2.0")
     a = ap.parse_args()
     zips = sorted(f for f in os.listdir(a.folder) if f.endswith(".zip"))
@@ -137,13 +143,17 @@ def main():
             patches.setdefault(data, "dialogue font mod, size %d" % size)
             note = "patch = cheat, words checked"
         else:
-            name, wanted, counts = set_bigger_text.bigger_text_words(a.dialogue, a.menus, a.labels)
+            # what the tools build for this version: make_release.RELEASES says what it holds besides the three sizes
+            shift, colours, own = make_release.release_profile(m.group("version"), a.shift, (False if a.no_colour else None), a.name)
+            colours = set_bigger_text.DEFAULT_COLOURS if colours else None
+            settings_name, wanted, counts = set_bigger_text.bigger_text_words(a.dialogue, a.menus, a.labels, shift, colours)
+            name = set_bigger_text.check_name(own) if own else settings_name
+            heading = make_release.text_heading({"new": bool(shift or counts["colour"]), "shift": shift, "colours": bool(counts["colour"])})
             names = sorted(n for n in z.namelist() if not n.endswith("/"))
             assert names == sorted(expected_files_text(name, platform)), "%s holds %s" % (f, names)
             readme = z.read([n for n in names if n.endswith("README.txt")][0]).decode("utf-8")
             lines = readme.splitlines()
-            assert lines[:2] == ["Fire Emblem: Three Houses - bigger text: the dialogue, menus and the rest of the interface",
-                                 make_release.text_title(m.group("version"), platform)], "%s: README title" % f
+            assert lines[:2] == [heading, make_release.text_title(m.group("version"), platform)], "%s: README title" % f
             data = z.read([n for n in names if n.endswith(IPS)][0])
             words = ips_words(data)
             assert words == dict((addr, new) for addr, old, new, what in wanted), "%s: its patch is not the %d words the tools build for this mod" % (f, len(wanted))
@@ -186,8 +196,8 @@ def main():
         try:
             path = os.path.join(tmp, IPS)
             open(path, "wb").write(data)
-            for test in ("test_pitch_fix.py", "test_ui_scale.py"):
-                p = subprocess.run([sys.executable, "-I", os.path.join(HERE, test), "--all", "--main", a.main, "--ips", path],
+            for test, more in (("test_pitch_fix.py", "--all"), ("test_ui_scale.py", "--all"), ("test_dialogue_shift.py", "--all"), ("test_text_colour.py", None)):
+                p = subprocess.run([sys.executable, "-I", os.path.join(HERE, test)] + ([more] if more else []) + ["--main", a.main, "--ips", path],
                                    capture_output=True, text=True)
                 lines = [ln for ln in (p.stdout + p.stderr).strip().splitlines() if ln.strip()]
                 print("  %s on the patch file: %s" % (test, " | ".join(ln.strip() for ln in lines[-3:])))

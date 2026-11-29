@@ -21,7 +21,9 @@ sizes above 40 the resulting line pitch (cell + spacing) is 54 px within 0.2 px 
 
 With --ips only the second half runs, on the program as the given IPS patch file leaves it: the label size is read from the
 file's size instruction, the factor from its scale words (1.0 without them) and the pitch base from its constant word, so that
-the dialogue part of a built mod (also of the combined mod of tools/set_bigger_text.py) is tested as it is shipped."""
+the dialogue part of a built mod (also of the combined mod of tools/set_bigger_text.py) is tested as it is shipped. A shifted
+variant of the fix (tools/set_dialogue_font.py, --shift; tools/test_dialogue_shift.py) is accepted as the project builds it;
+what its shift does is left to that test."""
 import argparse
 import os
 import struct
@@ -133,26 +135,22 @@ def main():
         label = sizes_[0]
         w = ips.get(sus.CODE_FACTOR_WORD)
         scale = sus.imm8_value((w >> 13) & 0xFF) if w is not None and (w & FMOV_MASK) == FMOV_WORD else 1.0
-        word = ips.get(sdf.PITCH_WORD)
-        if word is None:  # no pitch fix in the file
-            base = sdf.PITCH
+        variant = sdf.fix_of(ips)  # None: no line pitch fix in the file; else (shift, base, the fix as this project builds it)
+        if variant is None:
             if any(a_ in ips for a_, _, _ in sdf.PITCH_FIX):
                 raise SystemExit("%s holds only part of the pitch fix" % a.ips)
+            base, fix = sdf.PITCH, None
         else:
-            if (word & 0xFFE0001F) != 0x52A0000A:  # movz w10, #imm16, lsl #16
-                raise SystemExit("main+%x of %s holds %08x, not the pitch constant instruction" % (sdf.PITCH_WORD, a.ips, word))
-            base = unbits(((word >> 5) & 0xFFFF) << 16)
-            expected = sdf.pitch_fix(base)  # the fix as this project builds it for that base, or the file is not understood
-            wrong = ["main+%x holds %08x, expected %08x" % (a_, ips.get(a_, 0), n) for a_, o, n in expected if ips.get(a_) != n]
-            extra = [a_ for a_ in ips if a_ in dict((a_, o) for a_, o, n in sdf.PITCH_FIX) and a_ not in dict((a_, n) for a_, o, n in expected)]
-            if wrong or extra:
-                raise SystemExit("%s does not hold the pitch fix as this project builds it:\n  %s" % (a.ips, "\n  ".join(wrong)))
-        origs = dict((a_, o) for a_, o, n in sdf.PITCH_FIX)
+            shift, base, fix = variant
+            sdf.check_fix_words(ips, fix, a.ips)  # every word as this project builds it for that base (and shift), nothing else in the routine
+        origs = dict((a_, o) for a_, o, n in (fix if fix else sdf.PITCH_FIX))
         origs.update(dict(sus.CODE_ORIGINAL))
         origs.update(dict(sus.LAYOUT_ORIGINAL))
         scaled = [(scale, machine([(a_, origs.get(a_), n) for a_, n in sorted(ips.items())]), base)]
         sizes, plain = (label,), False
-        print("%s: label size %d, factor x%g, pitch base %g px (%d words)" % (os.path.basename(a.ips), label, scale, base, len(ips)))
+        print("%s: label size %d, factor x%g, pitch base %g px (%d words)%s" % (
+            os.path.basename(a.ips), label, scale, base, len(ips),
+            "" if not variant or not variant[0] else "; its dialogue text is %g px further left, which test_dialogue_shift.py checks" % variant[0]))
     else:
         plain, sizes = True, SIZES
         scaled = []  # (factor, machine, the pitch base of its fix) for each UI scale factor

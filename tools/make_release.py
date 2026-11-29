@@ -1,10 +1,17 @@
 """Build a release: one zip per platform.
 
+    py -I make_release.py --version 1.0.2 [--dialogue 30] [--menus 18.75] [--labels 12.5] [--out releases]
     py -I make_release.py --version 1.0.1 [--dialogue 30] [--menus 18.75] [--labels 12.5] [--out releases]
     py -I make_release.py --version 1.0.0 --dialogue-only [--sizes 52] [--out releases]
+    options of a release for all text: --shift PX, --no-colour, --name NAME (they override the version's entry)
 
-The default is the mod for all text (version 1.0.1 on), built with set_bigger_text.py --build-only into
-dist/FE3H-bigger-text-dialogue<D>-menus<M>-labels<L>/. <out>/v<version>/ gets:
+The default is a release for all text, built with set_bigger_text.py --build-only into dist/<mod folder>/. What it holds
+besides the three sizes is written down in RELEASES for each published version, so that `--version V` builds that version
+again, byte for byte: version 1.0.1 is the three sizes alone, without the dialogue's shift and without the text colours,
+in a folder named after its settings (FE3H-bigger-text-dialogue30-menus18.75-labels12.5); every other version, 1.0.2 on,
+is the mod as the repository's tools build it by default, with the dialogue's text started 60 px further left and five
+texts in black, in a folder named after the version (FE3H-bigger-text-v<version>). Every README.txt describes only what its
+zip has. <out>/v<version>/ gets:
 
     FE3H-bigger-text-v<version>-eden.zip          <mod folder>/exefs, /cheats and README.txt
     FE3H-bigger-text-v<version>-atmosphere.zip    atmosphere/exefs_patches/FE3H-bigger-text/<build id>.ips,
@@ -56,6 +63,12 @@ TITLE_ID, BUILD_ID, BUILD_ID16 = make_patch.TITLE_ID, make_patch.BUILD_ID.upper(
 IPS, CHEAT = BUILD_ID + ".ips", BUILD_ID16 + ".txt"
 DEFAULT_SIZES = (52,)
 DEFAULTS = (30.0, 18.75, 12.5)  # the mod for all text: dialogue, layout text, program-sized text, in percent
+DEFAULT_SHIFT = set_bigger_text.DEFAULT_SHIFT  # 60 px: how far further left the dialogue's text starts
+# what each published version holds besides the three sizes, so that `--version V` builds it again, byte for byte: the
+# shift of the dialogue's text, whether the five texts are black, and whether the mod's folder is named after its
+# settings or after the version. Every version that is not listed gets CURRENT, the mod as the tools build it by default.
+RELEASES = {"1.0.1": {"shift": 0.0, "colours": False, "version_name": False}}
+CURRENT = {"shift": DEFAULT_SHIFT, "colours": True, "version_name": True}
 PLATFORMS = ("eden", "atmosphere")
 PLATFORM_NAMES = {"eden": "Eden (Windows, Android) and Peanuts Native (Android)", "atmosphere": "a modded console (Atmosphère)"}
 TEXT_DATA = os.path.join(ROOT, "extract", "core", "entry_1.bin")
@@ -97,26 +110,40 @@ def text_zip_name(version, platform):
     return "FE3H-bigger-text-v%s-%s.zip" % (version, platform)
 
 
+def release_profile(version, shift=None, colours=None, name=None):
+    """(shift, colours, name of the mod's folder or None) of a release for all text: what RELEASES says for a published
+    version, else CURRENT; a value given on the command line (not None) replaces it"""
+    p = RELEASES.get(version, CURRENT)
+    return (p["shift"] if shift is None else shift, p["colours"] if colours is None else colours,
+            name or ("FE3H-bigger-text-v%s" % version if p["version_name"] else None))
+
+
 def edits_of(readme_path):
     """the edit list printed in a build's README.txt"""
     read = open(readme_path, encoding="utf-8").read()
     return [ln for ln in read.splitlines() if ln.startswith("  main+0x")]
 
 
-def text_figures(dialogue, menus, labels):
-    """what a build for all text contains: folder name, label size, the three factors, the pitch the fix aims at and
-    what each part adds to the word count"""
-    name, words, counts = set_bigger_text.bigger_text_words(dialogue, menus, labels)
+def text_figures(dialogue, menus, labels, shift=0.0, colours=None, name=None):
+    """what a build for all text contains: the name of its folder, label size, the three factors, the pitch the fix aims
+    at, the shift and the colours, and what each part adds to the word count"""
+    settings_name, words, counts = set_bigger_text.bigger_text_words(dialogue, menus, labels, shift, colours)
+    folder = set_bigger_text.check_name(name) if name else settings_name
     new = dict((a, n) for a, o, n, what in words)
     size = (new[set_ui_scale.DIALOGUE_SIZE_WORD] >> 5) & 0xFFFF if dialogue else set_dialogue_font.ORIGINAL
     k_labels = set_ui_scale.factor(labels)[1] if labels else 1.0
     k_menus = set_ui_scale.factor(menus)[1] if menus else 1.0
-    fix = set_dialogue_font.pitch_fix(set_dialogue_font.PITCH / k_labels)
-    constant = next(n for a, o, n in fix if a == set_dialogue_font.PITCH_WORD)   # movz w10, #high half, lsl #16
+    pitch = set_dialogue_font.PITCH / k_labels
+    if shift:   # the shifted variant of the fix has the same constant, in another instruction
+        fix, word = set_dialogue_font.shifted_fix(pitch, shift), set_dialogue_font.SHIFT_PITCH_WORD
+    else:
+        fix, word = set_dialogue_font.pitch_fix(pitch), set_dialogue_font.PITCH_WORD
+    constant = next(n for a, o, n in fix if a == word)   # movz w10, #high half, lsl #16
     base = struct.unpack("<f", struct.pack("<I", ((constant >> 5) & 0xFFFF) << 16))[0]
-    return {"folder": name, "size": size, "k_dialogue": k_labels, "cell": size * set_dialogue_font.LATIN_FACTOR * k_labels,
+    return {"folder": folder, "size": size, "k_dialogue": k_labels, "cell": size * set_dialogue_font.LATIN_FACTOR * k_labels,
             "dialogue_pct": (size * k_labels / set_dialogue_font.ORIGINAL - 1.0) * 100.0, "k_menus": k_menus, "k_labels": k_labels,
-            "pitch_base": base, "counts": counts, "total": len(words)}
+            "pitch_base": base, "counts": counts, "total": len(words), "shift": shift, "colours": bool(counts["colour"]),
+            "new": bool(shift or counts["colour"])}
 
 
 def install_eden(folder, step2, start, holds=None):
@@ -171,13 +198,28 @@ def install_atmosphere(patch_folder="FE3H-dialogue-font", notes=()):
         "To remove it: delete those two files again."]
 
 
-def reach_lines(r, pct):
-    """the paragraph on the dialogue lines that reach the portrait's frame, for one size"""
+def reach_lines(r, pct, new=False):
+    """the paragraph on the dialogue lines that reach the portrait's frame, for one size. The percentages are shares of
+    all dialogue lines; releases before 1.0.2 say "of them" after the first (their zips are rebuilt word for word)."""
+    into40, into100 = 100.0 * r["over40"] / r["total"], 100.0 * r["over100"] / r["total"]
+    longest = r["longest"] - line_reach.FRAME[0]
+    if not r["over100"]:
+        few = "none"
+    elif into100 < 0.1:   # one or two lines are less than a tenth of a percent of them: say the count, not "0.0 %"
+        few = "one line" if r["over100"] == 1 else "%d lines" % r["over100"]
+    else:
+        few = "%.1f %%" % into100
+    if new:
+        return [
+            "  At this size (+%s %%), %.1f %% of the dialogue lines reach the frame; %.1f %% of all lines go more than 40 px" % (
+                pct, 100.0 * r["touch"] / r["total"], into40),
+            "  into it (two or three characters), %s by more than 100 px; the longest line by %.0f px." % (few, longest),
+        ]
     return [
         "  At this size (+%s %%), %.1f %% of the dialogue lines reach the frame: %.1f %% of them by more than 40 px" % (
-            pct, 100.0 * r["touch"] / r["total"], 100.0 * r["over40"] / r["total"]),
+            pct, 100.0 * r["touch"] / r["total"], into40),
         "  (two or three characters), %s by more than 100 px; the longest line by %.0f px." % (
-            "%.1f %%" % (100.0 * r["over100"] / r["total"]) if r["over100"] else "none", r["longest"] - line_reach.FRAME[0]),
+            "%.1f %%" % into100 if r["over100"] else "none", longest),
     ]
 
 
@@ -286,9 +328,45 @@ def text_title(version, platform):
     return "Version %s for %s" % (version, PLATFORM_NAMES[platform])
 
 
-def text_readme(version, f, platform, reach):
-    """the README.txt of a zip for all text; f = text_figures(...)"""
+def text_heading(f):
+    """the first line of the README of a release for all text"""
+    if not f["new"]:
+        return "Fire Emblem: Three Houses - bigger text: the dialogue, menus and the rest of the interface"
+    return "Fire Emblem: Three Houses - bigger text: the dialogue, menus and the rest of the interface%s%s" % (
+        "; the dialogue's text started further left" if f["shift"] else "", "; five texts in black" if f["colours"] else "")
+
+
+def tested_text(f, system):
+    """what was seen in game, for a release for all text: the text of version 1.0.1 for the three sizes alone, else one
+    that names the parts added since and what was not seen of them"""
+    if not f["new"]:
+        return TESTED_TEXT[system]
+    shift, colours = f["shift"], f["colours"]
+    more = " and ".join(p for p, on in (("for the dialogue's shift", shift), ("for the colours", colours)) if on)
+    if system == "eden":
+        seen = ["menus and other interface text bigger, the Yes / No box of a dialogue, and the notice on the title screen"]
+        if shift:
+            seen.append("the dialogue's text %s px further left" % g(shift))
+        if colours:
+            seen.append("black text for the dialogue, the Yes / No window and the dialogue choices")
+        unseen = ["the notice pop-up and the tutorial panel in black"] if colours else []
+        unseen.append("this version as one package (its patch holds exactly the edits of the builds that were seen)")
+        hand = " Handheld mode (720p), where the same shift is half again as much of the screen, is not tested." if shift else ""
+        return ("Seen in game in the Eden emulator on a Windows PC, in English: " + "; ".join(seen) + ". Not seen yet: " + unseen[0]
+                + (", and " + unseen[1] if len(unseen) > 1 else "") + "." + hand)
+    if system == "peanuts":
+        return ("Version 1.0.0, which enlarged the dialogue with the same line spacing, was seen working on one Android device, added as a "
+                "mod under \"Mods & Cheats\" and built in with \"Build with mods\". The edits for the other text, %s, are not tested on "
+                "Peanuts yet." % more)
+    return ("Version 1.0.0, which enlarged the dialogue with the same line spacing, was seen working on one modded console (a Switch Lite) "
+            "with its patch in exefs_patches, where this zip puts it. The edits for the other text, %s, are not tested on a console yet." % more)
+
+
+def text_readme(version, f, platform, reach, reach_plain=None):
+    """the README.txt of a zip for all text; f = text_figures(...); reach_plain = the line statistics without the shift, when
+    the release shifts the dialogue's text"""
     folder, size, counts = f["folder"], f["size"], f["counts"]
+    new, shift, colours = f["new"], f["shift"], f["colours"]
     dialogue_pct = round(f["dialogue_pct"], 1)
     menus_pct, other_pct = round((f["k_menus"] - 1.0) * 100.0, 2), round((f["k_labels"] - 1.0) * 100.0, 2)
     cell = g(round(f["cell"], 1))
@@ -297,7 +375,7 @@ def text_readme(version, f, platform, reach):
     w = lambda s = "": out.append(s)
     para = lambda s, indent = "  ": out.extend(textwrap.fill(s, 98, initial_indent=indent, subsequent_indent=indent).splitlines())
     item = lambda head, s: out.extend(textwrap.fill(s, 98, initial_indent="  %-15s" % head, subsequent_indent=" " * 17).splitlines())
-    w("Fire Emblem: Three Houses - bigger text: the dialogue, menus and the rest of the interface")
+    w(text_heading(f))
     w(text_title(version, platform))
     w("=" * 98)
     w()
@@ -307,16 +385,29 @@ def text_readme(version, f, platform, reach):
     w()
     if n_dialogue:
         item("Dialogue", "%s %% larger than in the original game: glyph cells of %s px instead of 42 px (at 1080p). The lines sit "
-                        "closer together, so that a page of three lines still fits inside the dialogue box." % (g(dialogue_pct), cell))
+                        "closer together, so that a page of three lines still fits inside the dialogue box.%s" % (
+                            g(dialogue_pct), cell,
+                            " The dialogue's text also starts %s px further left (at 1080p the first letter sits at x = %g instead of 387), "
+                            "in the room the game leaves between the box's left ornament and the text, so that long lines reach the portrait's "
+                            "frame later." % (g(shift), 387 - shift) if shift else ""))
     if counts["layout text"]:
         item("Menus", "%s %% larger: the text that the game takes from its layout files (most menus, the battle HUD)." % g(menus_pct))
     if counts["program-sized text"]:
         item("Other text", "%s %% larger: what the program sizes by itself, such as the Yes / No box of a dialogue and the notice on "
                           "the title screen.%s" % (g(other_pct), " The dialogue is sized the same way; its figure above counts this in."
                           if n_dialogue else ""))
+    if colours:
+        item("Black text", "The dialogue, the Yes / No window of event scenes, the notice pop-up (such as the notice on the title screen), "
+                          "the dialogue choices that are not highlighted and the tutorial panel of battles are solid black instead of the "
+                          "game's dark brown and grey. The highlighted dialogue choice keeps its yellow-to-orange gradient.")
     w()
-    para("Windows, buttons, columns and positions stay where they are: only the text grows (see \"Known limitations\"). The save "
-         "file is not touched.%s" % (" Version 1.0.0 enlarged the dialogue only; all of its edits are part of this mod." if n_dialogue else ""), "")
+    if new:
+        para("Windows, buttons, columns and other positions stay where they are: only the text grows%s (see \"Known limitations\"). "
+             "The save file is not touched.%s" % (", and the dialogue's text starts further left" if shift else "",
+                                                 " Versions 1.0.0 and 1.0.1 enlarged text only; all of their edits are part of this mod." if n_dialogue else ""), "")
+    else:
+        para("Windows, buttons, columns and positions stay where they are: only the text grows (see \"Known limitations\"). The save "
+             "file is not touched.%s" % (" Version 1.0.0 enlarged the dialogue only; all of its edits are part of this mod." if n_dialogue else ""), "")
     w()
     w("REQUIREMENTS")
     w()
@@ -334,6 +425,10 @@ def text_readme(version, f, platform, reach):
         w("What this zip holds: the mod folder \"%s\" with the patch (exefs) and the cheat (cheats) in it." % folder)
         w()
         out += install_eden(folder, [
+            "  2. If an earlier mod of this project is still there (a folder whose name starts with",
+            "     FE3H-bigger-text or FE3H-dialogue-font), delete it, or switch it off in the game's add-ons window:",
+            "     %s. Keep only one FE3H-bigger-text folder." % older,
+        ] if new else [
             "  2. If the dialogue font mod of version 1.0.0 is still there (a folder whose name starts with",
             "     FE3H-dialogue-font), delete it, or switch it off in the game's add-ons window: %s." % older,
             "     Keep only one FE3H-bigger-text folder.",
@@ -341,18 +436,26 @@ def text_readme(version, f, platform, reach):
         w()
         out += install_peanuts(folder)
         w()
-        para("In Peanuts, keep one mod of this kind at a time: switch the dialogue font mod of version 1.0.0 off if it is there.", "")
+        if new:
+            para("In Peanuts, keep one mod of this kind at a time: switch earlier mods of this project off if they are there.", "")
+        else:
+            para("In Peanuts, keep one mod of this kind at a time: switch the dialogue font mod of version 1.0.0 off if it is there.", "")
     else:
         para("What this zip holds: an \"atmosphere\" folder to copy to the root of the SD card. It adds the patch "
              "(\"exefs_patches/FE3H-bigger-text\") and a cheat file (\"contents/%s/cheats\")." % TITLE_ID, "")
         w()
         out += install_atmosphere("FE3H-bigger-text", [
+            "     The patch and the cheat file of version 1.0.1 lie where these go and are replaced by them.",
+        ] * bool(new) + [
             "     The cheat file has the same name as the one of version 1.0.0 and replaces it. If that version's patch is",
             "     still in atmosphere\\exefs_patches\\FE3H-dialogue-font\\, delete that folder: %s." % older,
         ])
     w()
     for system in (("eden", "peanuts") if platform == "eden" else ("atmosphere",)):
-        w(TESTED_TEXT[system])
+        if new:
+            para(tested_text(f, system), "")
+        else:
+            w(TESTED_TEXT[system])
         w()
     w("KNOWN LIMITATIONS")
     w()
@@ -362,23 +465,47 @@ def text_readme(version, f, platform, reach):
          "that frame.")
     w()
     if reach:
-        out += reach_lines(reach, g(dialogue_pct))
+        out += reach_lines(reach, g(dialogue_pct), new)
         w()
+        if shift and reach_plain:
+            para("The dialogue's text starts %s px further left than in the original game, which gives every line that much more room "
+                 "before the frame. Without it %.1f %% of the lines would reach the frame and %.1f %% would go more than 40 px into it."
+                 % (g(shift), 100.0 * reach_plain["touch"] / reach_plain["total"], 100.0 * reach_plain["over40"] / reach_plain["total"]))
+            w()
         para("Counted from the widths of the game's glyphs ({:,} dialogue lines): estimates, not something seen in game. Pages "
              "without a portrait have more room there.".format(reach["total"]))
     else:
         para("At this size about a fifth of the dialogue lines reach the frame, a seventh of them by more than 40 px. Counted "
              "from the widths of the game's glyphs: estimates, not something seen in game.")
     w()
+    if shift:
+        para("The shift is one number for both screen modes. The game draws 1080p docked and 720p in handheld mode, and %s px of 1280 "
+             "is half again as much of the screen as %s px of 1920. The room between the box's ornament and the text in handheld mode "
+             "is not measured. About 90 px is the most the dialogue box offers at 1080p." % (g(shift), g(shift)))
+        w()
+    if colours:
+        para("What stays of the game's colours: the tint that the glow leaves on the selected Yes / No option, the gradient of the "
+             "highlighted dialogue choice, and the \"B Close\" hint in the corner of the tutorial panel (the button hint the game shows "
+             "everywhere).")
+        w()
     if counts["layout text"] or counts["program-sized text"]:
-        para("Boxes do not grow. Only the text is enlarged; windows, buttons, columns and positions stay where they are, so where "
-             "the layout has no room the bigger text runs past an edge or is cut off. Seen in game: on the notice of the title "
-             "screen the longest line passes the frame of its window by about 10 px. Which other screens have such places has "
-             "not been surveyed. A single-line label inside a frame that the program draws shrinks back to fit instead, so a "
-             "long one stays small. The tools in the repository (%s) build a version with 6.25 %% for this kind of text." % REPOSITORY)
+        if new:
+            para("Boxes do not grow. Only the text is enlarged, and the dialogue's text is moved further left; windows, buttons, columns "
+                 "and other positions stay where they are, so where the layout has no room the bigger text runs past an edge or is cut "
+                 "off. Seen in game: on the notice of the title screen the longest line passes the frame of its window by about 10 px. "
+                 "Which other screens have such places has not been surveyed. A single-line label inside a frame that the program draws "
+                 "shrinks back to fit instead, so a long one stays small. The tools in the repository (%s) build a version with 6.25 %% "
+                 "for this kind of text." % REPOSITORY)
+        else:
+            para("Boxes do not grow. Only the text is enlarged; windows, buttons, columns and positions stay where they are, so where "
+                 "the layout has no room the bigger text runs past an edge or is cut off. Seen in game: on the notice of the title "
+                 "screen the longest line passes the frame of its window by about 10 px. Which other screens have such places has "
+                 "not been surveyed. A single-line label inside a frame that the program draws shrinks back to fit instead, so a "
+                 "long one stays small. The tools in the repository (%s) build a version with 6.25 %% for this kind of text." % REPOSITORY)
         w()
     para("Japanese, Chinese, Korean: the text gets bigger there too, but the narrower line distance is made for the European "
-         "languages only; there a third line would run under the lower border of the box.")
+         "languages only; there a third line would run under the lower border of the box.%s" % (
+             " Their text is not moved and keeps its colours." if new else ""))
     w()
     para("Not checked: the dialogue log and other text the game draws with the same windows.")
     w()
@@ -392,6 +519,9 @@ def text_readme(version, f, platform, reach):
         w("  - %d are in the routine that draws a dialogue page. The extra distance between lines becomes min(12, %s - cell) px" % (
             n_dialogue - 2, g(f["pitch_base"])))
         w("    instead of a fixed 12 px, so that lines stay %g px apart;" % set_dialogue_font.PITCH)
+    if n_dialogue > 2 and shift:
+        w("  - the same %d words also start the dialogue's text %s px further left: the game's own 2 px to the left of the" % (n_dialogue - 2, g(shift)))
+        w("    window's position become 2 + %s px, for the dialogue's labels alone (those with a font size above 40);" % g(shift))
     if counts["layout text"]:
         w("  - %d are in the initialisation of text panes of layout files: the pane's font size is multiplied by %s before" % (
             counts["layout text"], g(f["k_menus"])))
@@ -400,6 +530,8 @@ def text_readme(version, f, platform, reach):
         w("  - %d are in the routine through which the program sizes all its other text, the dialogue included: its scale" % counts["program-sized text"])
         w("    factor 1.0 becomes %s.%s" % (g(f["k_labels"]), " That factor turns the dialogue's %d into cells of %s px." % (size, cell)
                                            if n_dialogue and f["k_dialogue"] != 1.0 else ""))
+    if colours:
+        w("  - %d load the colour index 136 (black) instead of the game's own, each where one of the five texts gets its colour." % counts["colour"])
     para("They are stored twice, as an IPS patch for the program (exefs) and as a cheat that writes the same words into memory "
          "(cheats); both together change nothing more than one of them." + (
              " Peanuts builds the IPS patch into the game and uses the cheat only together with that build." if platform == "eden" else ""), "")
@@ -459,6 +591,9 @@ def main():
     ap.add_argument("--menus", type=float, default=DEFAULTS[1], help="layout text, in steps of 6.25 (default %(default)g; 0 leaves it alone)")
     ap.add_argument("--labels", type=float, default=DEFAULTS[2], help="text the program sizes itself, in steps of 6.25 (default %(default)g; 0 leaves it alone)")
     ap.add_argument("--out", default=os.path.join(ROOT, "releases"), help="folder; the zips go to <out>/v<version>")
+    ap.add_argument("--shift", type=float, help="a release for all text: how far further left the dialogue's text starts, in px (default: what the version holds, 0 for 1.0.1 and 60 for every other version)")
+    ap.add_argument("--no-colour", action="store_true", help="a release for all text: leave the text colours as they are (default: five texts black, except for version 1.0.1)")
+    ap.add_argument("--name", help="a release for all text: the name of the mod's folder (default: FE3H-bigger-text-v<version>; for 1.0.1 the name made from the settings)")
     a = ap.parse_args()
     out = os.path.join(a.out, "v" + a.version.lstrip("v"))   # releases/v1.0.0, like the git tag
     os.makedirs(out, exist_ok=True)
@@ -466,16 +601,24 @@ def main():
     if os.path.isfile(TEXT_DATA):
         _, _, lines = line_reach.load(TEXT_DATA)
     if not a.dialogue_only:
-        subprocess.run([sys.executable, "-I", os.path.join(HERE, "set_bigger_text.py"), "--build-only", "--quiet",
-                        "--dialogue", g(a.dialogue), "--menus", g(a.menus), "--labels", g(a.labels)], check=True)
-        f = text_figures(a.dialogue, a.menus, a.labels)
-        r = line_reach.reach(lines, f["size"] * f["k_dialogue"]) if lines else None   # the dialogue's drawn size
+        # said here, one entry per published version, so that a release never depends on the builder's defaults or on what is installed
+        shift, colours, name = release_profile(a.version.lstrip("v"), a.shift, (False if a.no_colour else None), a.name)
+        cmd = [sys.executable, "-I", os.path.join(HERE, "set_bigger_text.py"), "--build-only", "--quiet",
+               "--dialogue", g(a.dialogue), "--menus", g(a.menus), "--labels", g(a.labels), "--shift", g(shift)]
+        if not colours:
+            cmd.append("--no-colour")
+        if name:
+            cmd += ["--name", name]
+        subprocess.run(cmd, check=True)
+        f = text_figures(a.dialogue, a.menus, a.labels, shift, set_bigger_text.DEFAULT_COLOURS if colours else None, name)
+        r = line_reach.reach(lines, f["size"] * f["k_dialogue"], line_reach.LEFT - shift) if lines else None   # the dialogue's drawn size
+        plain = line_reach.reach(lines, f["size"] * f["k_dialogue"]) if lines and shift else None   # the same without the shift
         for old in os.listdir(out):   # only this release's own zips go; whatever else lies there stays
             if old.startswith("FE3H-bigger-text-v%s-" % a.version) and old.endswith(".zip"):
                 os.remove(os.path.join(out, old))
         for platform in PLATFORMS:
             path = os.path.join(out, text_zip_name(a.version, platform))
-            files = text_members(f, platform, text_readme(a.version, f, platform, r).replace("\n", "\r\n").encode("utf-8"))
+            files = text_members(f, platform, text_readme(a.version, f, platform, r, plain).replace("\n", "\r\n").encode("utf-8"))
             write_zip(path, files)
             print("wrote %s (%d files, %.0f KB)" % (os.path.relpath(path, ROOT), len(files), os.path.getsize(path) / 1024))
         return

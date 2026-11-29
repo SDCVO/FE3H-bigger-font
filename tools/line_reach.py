@@ -1,6 +1,6 @@
 """How far the dialogue lines of the English text reach at a font size. No text is printed.
 
-    py -I line_reach.py [--size N ...] [--file extract/core/entry_1.bin]
+    py -I line_reach.py [--size N ...] [--shift PX] [--file extract/core/entry_1.bin]
 
 The dialogue does not wrap by itself (the generic size routine main+0x389a10 clears the text object's word-wrap flag
 at main+0x389bbc and the lines carry their own breaks), so a line is as wide as its glyphs: bigger text makes long
@@ -109,30 +109,33 @@ def load(path):
     return lo, strings, lines
 
 
-def reach(lines, size):
-    """how far the lines reach at a font size"""
+def reach(lines, size, left=LEFT):
+    """how far the lines reach at a font size, with the text starting at x = `left`: 387 in the original game, 327 with
+    the 60 px of the mod's --shift"""
     f = size * LATIN_FACTOR / (ORIGINAL * LATIN_FACTOR)
-    over = [LEFT + w * f - FRAME[min(row, 2)] for row, w in lines]   # how far past the frame on the line's own row
+    over = [left + w * f - FRAME[min(row, 2)] for row, w in lines]   # how far past the frame on the line's own row
     touch = [o for o in over if o > 0]
     return {"size": size, "percent": (f - 1) * 100, "total": len(lines), "touch": len(touch),
             "over40": sum(1 for o in touch if o > 40), "over100": sum(1 for o in touch if o > 100),
-            "out": sum(1 for row, w in lines if LEFT + w * f > BOX_END),
-            "longest": LEFT + max(w for row, w in lines) * f}
+            "out": sum(1 for row, w in lines if left + w * f > BOX_END),
+            "longest": left + max(w for row, w in lines) * f}
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--size", type=int, action="append", help="integer font size (40 is the original); repeatable")
+    ap.add_argument("--shift", type=float, default=0.0, help="count with the dialogue's text starting this many px further left, as the mod's --shift does")
     ap.add_argument("--file", default=os.path.join(ROOT, "extract", "core", "entry_1.bin"))
     a = ap.parse_args()
     lo, ss, lines = load(a.file)
+    left = LEFT - a.shift
     print("English text: %d strings, %d lines, from main+0x%x of %s" % (len(ss), len(lines), lo, os.path.relpath(a.file, ROOT)))
     print("%d lines sit on row 4 or lower (below the box at every size, the original game included)." % sum(1 for row, w in lines if row >= 3))
-    print("at the original size the longest line is %.0f px and ends at x = %.0f" % (max(w for row, w in lines), LEFT + max(w for row, w in lines)))
-    print("room before the portrait frame: %.0f px on text rows 1-2, %.0f px on row 3; %.0f px to the end of the light area (x = %.0f)" % (
-        FRAME[0] - LEFT, FRAME[2] - LEFT, BOX_END - LEFT, BOX_END))
+    print("at the original size the longest line is %.0f px and ends at x = %.0f" % (max(w for row, w in lines), left + max(w for row, w in lines)))
+    print("room before the portrait frame: %.0f px on text rows 1-2, %.0f px on row 3; %.0f px to the end of the light area (x = %.0f)%s" % (
+        FRAME[0] - left, FRAME[2] - left, BOX_END - left, BOX_END, "" if not a.shift else "; the text starts %g px further left" % a.shift))
     for size in a.size or DEFAULTS:
-        r = reach(lines, size)
+        r = reach(lines, size, left)
         print("size %d (%+.1f %%): %4d lines (%4.1f %%) reach the frame, %4d by more than 40 px, %4d by more than 100 px; "
               "%3d pass the end of the box; the longest line ends at x = %.0f" % (
                   size, r["percent"], r["touch"], 100.0 * r["touch"] / r["total"], r["over40"], r["over100"], r["out"], r["longest"]))
